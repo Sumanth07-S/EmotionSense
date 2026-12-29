@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EmotionSense</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;800&display=swap">
+<style>
+:root{--mood:#8b7cff;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:#f3f2ff;font:16px/1.5 Sora,system-ui,sans-serif;background:radial-gradient(900px 600px at 80% -10%,color-mix(in srgb,var(--mood) 38%,transparent),transparent),#12102b;transition:background .5s}
+main{max-width:1100px;margin:auto;padding:28px 20px}
+header{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;align-items:end;margin-bottom:22px}
+h1{margin:0;font-size:clamp(2.2rem,6vw,3.6rem);font-weight:800;letter-spacing:-.04em;line-height:1.1}
+p{margin:6px 0;color:#bbb8dc}
+button,label{font:600 1rem Sora,system-ui,sans-serif;padding:13px 24px;border-radius:99px;border:2px solid var(--mood);color:#fff;background:none;cursor:pointer;display:inline-block;margin-right:8px}
+button{background:var(--mood);color:#12102b}
+button:hover,label:hover{filter:brightness(1.15)}button:focus-visible,label:focus-within{outline:3px solid #fff;outline-offset:2px}
+input{position:absolute;opacity:0;width:1px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:20px;align-items:start}
+.view{position:relative;background:#08071a;border-radius:24px;padding:14px;box-shadow:0 20px 60px -20px var(--mood)}
+canvas{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;border-radius:14px}
+.view.drop{outline:3px dashed var(--mood)}
+#hint{position:absolute;inset:0;display:grid;place-content:center;text-align:center;font-size:3rem;pointer-events:none}
+#hint span{font-size:1rem;color:#bbb8dc}
+.panel{background:#ffffff0f;border:1px solid #ffffff22;border-radius:24px;padding:24px}
+#face{font-size:5rem;line-height:1.2}
+#top{font-size:2rem;font-weight:800;margin-bottom:14px}
+.row{display:grid;grid-template-columns:88px 1fr 44px;gap:10px;align-items:center;margin:9px 0;font-size:.9rem}
+.row div{background:#ffffff18;border-radius:9px;overflow:hidden}
+.row i{display:block;height:12px;border-radius:9px}
+footer{margin-top:20px;font-size:.85rem}
+</style></head><body><main>
+<header><div><h1>EmotionSense</h1><p>Show your face to the camera, or drop in a photo.</p></div>
+<div><button id="cam">Start camera</button><label>Upload image<input id="up" type="file" accept="image/*"></label></div></header>
+<div class="grid"><section class="view" id="view"><canvas id="c" width="480" height="360"></canvas><div id="hint">📷<span>Drop a photo here</span></div></section>
+<section class="panel" aria-live="polite"><div id="face" aria-hidden="true">🙂</div><div id="top">Waiting for a face</div><div id="bars"></div></section></div>
+<footer><p>This estimates facial expression only, not how someone actually feels. Not a diagnostic tool. <span id="model"></span></p></footer>
+</main><script>
+const $=id=>document.getElementById(id),c=$('c'),g=c.getContext('2d'),video=document.createElement('video');
+const MOOD={Happy:['😄','#ffc94d'],Sad:['😢','#5aa9ff'],Angry:['😠','#ff6b6b'],Fear:['😨','#c58bff'],Surprise:['😲','#ff9f5a'],Disgust:['🤢','#8bd65a'],Neutral:['😐','#8fd8d2']};
+function mood(n){const [e,col]=MOOD[n]||['🙂','#8b7cff'];$('face').textContent=e;document.documentElement.style.setProperty('--mood',col)}
+let stream=null,session=0,smooth=null;
+fetch('/api/health').then(r=>r.json()).then(d=>$('model').textContent='Model: '+d.model);
+function stop(){session++;smooth=null;stream&&stream.getTracks().forEach(t=>t.stop());stream=null;$('cam').textContent='Start camera'}
+async function analyse(source,w,h,live){
+  const id=session,k=Math.min(1,800/Math.max(w,h)),shot=document.createElement('canvas');
+  shot.width=w*k;shot.height=h*k;shot.getContext('2d').drawImage(source,0,0,shot.width,shot.height);
+  const fd=new FormData();fd.append('file',await new Promise(r=>shot.toBlob(r,'image/jpeg',.9)),'f.jpg');
+  const res=await fetch('/api/predict',{method:'POST',body:fd}),d=await res.json();
+  if(id!==session)return;
+  if(!res.ok)throw new Error(d.detail);
+  $('hint').hidden=true;$('hint').style.display='none';c.width=shot.width;c.height=shot.height;g.drawImage(shot,0,0);
+  g.strokeStyle='#8f85ff';g.lineWidth=3;g.fillStyle='#8f85ff';g.font='bold 18px system-ui';
+  d.faces.forEach((f,i)=>{const [x,y,fw,fh]=f.box,best=Object.entries(f.probs).sort((a,b)=>b[1]-a[1])[0][0];
+    g.strokeRect(x,y,fw,fh);g.fillText((i+1)+'. '+best,x,Math.max(18,y-6))});
+  if(!d.faces.length){smooth=null;mood();$('top').textContent='No face found';$('bars').textContent='Face the camera in good light.';return}
+  let p=d.faces[0].probs;
+  if(live&&smooth)for(const n in p)p[n]=.6*smooth[n]+.4*p[n];
+  smooth=p;
+  const list=Object.entries(p).sort((a,b)=>b[1]-a[1]);
+  mood(list[0][0]);$('top').textContent=list[0][0]+' '+Math.round(list[0][1]*100)+'%';
+  $('bars').innerHTML=list.map(([n,v])=>`<div class="row"><span>${n}</span><div><i style="width:${v*100}%;background:${MOOD[n][1]}"></i></div><span>${Math.round(v*100)}%</span></div>`).join('');
+}
+function fail(e){stop();mood();$('top').textContent='Could not analyse';$('bars').textContent=e.message}
+$('cam').onclick=async()=>{
+  if(stream)return stop();
+  stop();const id=session;
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:true});
+    if(id!==session)return s.getTracks().forEach(t=>t.stop());
+    stream=s;video.srcObject=s;await video.play();$('cam').textContent='Stop camera';
+    while(id===session){await analyse(video,video.videoWidth,video.videoHeight,true);await new Promise(r=>setTimeout(r,300))}
+  }catch(e){if(id===session)fail(e)}
+};
+$('up').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;stop();
+  try{const im=await createImageBitmap(file);await analyse(im,im.width,im.height)}catch(err){fail(err)}
+  e.target.value='';
+};
+const v=$('view');
+v.ondragover=e=>{e.preventDefault();v.classList.add('drop')};
+v.ondragleave=()=>v.classList.remove('drop');
+v.ondrop=async e=>{e.preventDefault();v.classList.remove('drop');const f=e.dataTransfer.files[0];if(!f)return;stop();
+  try{const im=await createImageBitmap(f);await analyse(im,im.width,im.height)}catch(err){fail(err)}};
+</script></body></html>
